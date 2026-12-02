@@ -1,31 +1,106 @@
- import requests
- import pandas as pd
- import datetime, re,time
- from datetime import date
- import numpy as np
- import json,unidecode
- import matplotlib.pyplot as plt
- from pyhive import presto,trino
- import pandas as pd
- import getpass
- import random
- 
- pd.set_option('display.max_columns', None)
- 
- df_interacoes = pd.read_excel('interacoes.xlsx')
- 
- agente = str(input("Qual geek será monitorado?  \n"))
- monitorado = agent
- 
- df_monitorado = df_interacoes.loc[(df_interacoes['AgenteId'] == monitorado)]
- 
- df_monitorado.reset_index(inplace=True)
- 
- x = random.randint(0,len(df_monitorado))
- 
- filtered_df = df_monitorado[(df_monitorado.index == x)]
- 
- monitoria = filtered_df.filter(items=['Id conversa','Data', 'Agente', 'Supervisor','Canal','Finalização'])
- 
- print('\n')
- print(monitoria)
+import logging
+from pathlib import Path
+from typing import List, Optional
+import pandas as pd
+
+# Configuração de logs profissionais (substitui prints soltos)
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s | %(levelname)s | %(message)s",
+    datefmt="%Y-%m-%d %H:%M:%S",
+)
+logger = logging.getLogger(__name__)
+
+COLUNAS_SAIDA: List[str] = [
+    "Id da conversa",
+    "data",
+    "agente",
+    "supervisor",
+    "canal",
+    "finalização",
+]
+
+
+def carregar_dados(caminho_interacoes: Path, caminho_agentes: Path) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """Lê e valida os arquivos de entrada de interações e agentes elegíveis."""
+    if not caminho_interacoes.exists():
+        raise FileNotFoundError(f"Arquivo de interações não encontrado: {caminho_interacoes}")
+    if not caminho_agentes.exists():
+        raise FileNotFoundError(f"Arquivo de agentes não encontrado: {caminho_agentes}")
+
+    logger.info("Carregando bases de dados...")
+    df_interacoes = pd.read_excel(caminho_interacoes)
+    df_agentes = pd.read_excel(caminho_agentes)
+
+    return df_interacoes, df_agentes
+
+
+def sortear_amostras_monitoria(
+    df_interacoes: pd.DataFrame,
+    df_agentes: pd.DataFrame,
+    amostras_por_agente: int = 1,
+    seed: Optional[int] = None,
+) -> pd.DataFrame:
+    """
+    Filtra interações dos agentes elegíveis e realiza amostragem aleatória estratificada.
+    
+    Args:
+        df_interacoes: Base completa de atendimentos realizados.
+        df_agentes: Base contendo os IDs dos agentes ativos para monitoria.
+        amostras_por_agente: Quantidade de interações sorteadas por agente.
+        seed: Semente opcional para reprodutibilidade da auditoria.
+    """
+    ids_elegiveis = df_agentes["Ids"].dropna().unique()
+    logger.info(f"Total de agentes elegíveis carregados: {len(ids_elegiveis)}")
+
+    # Filtra apenas atendimentos dos agentes elegíveis
+    df_filtrado = df_interacoes[df_interacoes["AgentId"].isin(ids_elegiveis)].copy()
+
+    if df_filtrado.empty:
+        logger.warning("Nenhuma interação encontrada para os agentes informados.")
+        return pd.DataFrame(columns=COLUNAS_SAIDA)
+
+    # Amostragem vetorizada por agente (trata casos onde o agente tem menos interações que 'n')
+    df_sorteado = (
+        df_filtrado.groupby("AgentId", group_keys=False)
+        .apply(lambda grupo: grupo.sample(n=min(len(grupo), amostras_por_agente), random_state=seed))
+        .reset_index(drop=True)
+    )
+
+    # Seleciona apenas as colunas existentes da lista desejada
+    colunas_disponiveis = [col for col in COLUNAS_SAIDA if col in df_sorteado.columns]
+    return df_sorteado[colunas_disponiveis]
+
+
+def executar_pipeline(
+    arquivo_interacoes: str = "data/interacoes.xlsx",
+    arquivo_agentes: str = "data/agentes.xlsx",
+    arquivo_saida: str = "output/monitoria_selecionada.xlsx",
+    amostras_por_agente: int = 1,
+) -> None:
+    """Orquestra a execução completa do pipeline de sorteio de monitoria."""
+    try:
+        df_interacoes, df_agentes = carregar_dados(
+            Path(arquivo_interacoes),
+            Path(arquivo_agentes),
+        )
+
+        df_monitoria = sortear_amostras_monitoria(
+            df_interacoes=df_interacoes,
+            df_agentes=df_agentes,
+            amostras_por_agente=amostras_por_agente,
+        )
+
+        caminho_saida = Path(arquivo_saida)
+        caminho_saida.parent.mkdir(parents=True, exist_ok=True)
+        df_monitoria.to_excel(caminho_saida, index=False)
+
+        logger.info(f"Processo concluído! {len(df_monitoria)} atendimentos exportados para '{caminho_saida}'.")
+
+    except Exception as erro:
+        logger.error(f"Falha na execução do pipeline: {erro}", exc_info=True)
+        raise
+
+
+if __name__ == "__main__":
+    executar_pipeline()
